@@ -792,7 +792,7 @@
             return `${Number.isInteger(normalized) ? normalized.toFixed(0) : normalized.toFixed(1)}°`;
         }
 
-        function createWindArrowIcon(color, direction, anchorX, speed = null) {
+        function createWindArrowIcon(color, direction, speed = null) {
             const flowBearing = (normalizeWindDirection(direction) + 180) % 360;
             const arrowLength = speed === null ? 30 : Math.max(14, Math.min(42, 14 + speed * 0.7));
             const arrowTip = 40 - arrowLength;
@@ -806,7 +806,7 @@
                     <circle cx="40" cy="40" r="3" fill="${color}" stroke="white" stroke-width="1.5"></circle>
                 </svg>`,
                 iconSize: [80, 80],
-                iconAnchor: [anchorX, 40]
+                iconAnchor: [40, 40]
             });
             return { icon, flowBearing };
         }
@@ -855,8 +855,8 @@
                 return;
             }
 
-            const speedArrow = createWindArrowIcon('#0369a1', direction, 28, speed);
-            const gustArrow = createWindArrowIcon('#c2410c', direction, 52, gust);
+            const speedArrow = createWindArrowIcon('#0369a1', direction, speed);
+            const gustArrow = createWindArrowIcon('#c2410c', direction, gust);
             state.speedArrow.setIcon(speedArrow.icon).setOpacity(1);
             state.gustArrow.setIcon(gustArrow.icon).setOpacity(1);
             state.speedArrow.unbindTooltip().bindTooltip(
@@ -893,25 +893,25 @@
                 maxZoom: 19,
                 attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
             }).addTo(map);
-            const locationLabel = document.createElement('span');
-            locationLabel.textContent = loc.name;
             L.circleMarker([loc.lat, loc.lon], {
                 radius: 5,
                 color: '#0f172a',
                 weight: 2,
                 fillColor: '#ffffff',
                 fillOpacity: 1
-            }).addTo(map).bindTooltip(locationLabel, { permanent: true, direction: 'top', offset: [0, -8] });
-
-            const speedArrow = L.marker([loc.lat, loc.lon], {
-                icon: createWindArrowIcon('#0369a1', 0, 28).icon,
-                interactive: true,
-                keyboard: true
             }).addTo(map);
+
             const gustArrow = L.marker([loc.lat, loc.lon], {
-                icon: createWindArrowIcon('#c2410c', 0, 52).icon,
+                icon: createWindArrowIcon('#c2410c', 0).icon,
                 interactive: true,
-                keyboard: true
+                keyboard: true,
+                zIndexOffset: 0
+            }).addTo(map);
+            const speedArrow = L.marker([loc.lat, loc.lon], {
+                icon: createWindArrowIcon('#0369a1', 0).icon,
+                interactive: true,
+                keyboard: true,
+                zIndexOffset: 100
             }).addTo(map);
 
             otherRRFSMap = {
