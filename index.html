@@ -243,6 +243,57 @@
             text-align: center;
             margin: -0.5rem 0 1.5rem;
         }
+        .location-search {
+            width: min(100%, 520px);
+            position: relative;
+        }
+        .location-search input {
+            width: 100%;
+            box-sizing: border-box;
+            padding: 0.8rem 1rem;
+            border: 1px solid #cbd5e1;
+            border-radius: 6px;
+            font: inherit;
+        }
+        .location-suggestions {
+            position: absolute;
+            z-index: 10;
+            top: 100%;
+            left: 0;
+            right: 0;
+            max-height: 18rem;
+            overflow-y: auto;
+            background: white;
+            border: 1px solid #cbd5e1;
+            border-radius: 6px;
+            box-shadow: 0 4px 8px rgba(0,0,0,0.12);
+        }
+        .location-suggestions[hidden] {
+            display: none;
+        }
+        .location-suggestion {
+            display: block;
+            width: 100%;
+            padding: 0.75rem 1rem;
+            border: 0;
+            background: white;
+            color: #0f172a;
+            text-align: left;
+            font: inherit;
+            cursor: pointer;
+        }
+        .location-suggestion:hover,
+        .location-suggestion:focus,
+        .location-suggestion.active {
+            background: #f1f5f9;
+            outline: none;
+        }
+        .location-search-note,
+        .location-search-status {
+            color: #64748b;
+            font-size: 0.85rem;
+            margin: 0;
+        }
     </style>
 </head>
 <body>
@@ -255,6 +306,7 @@
     <div class="tab-nav" role="tablist" aria-label="Forecast type">
         <button class="tab-btn active" id="tab-hourly" role="tab" aria-selected="true" aria-controls="hourlyTabPanel" onclick="switchTab('hourly')">Hourly Model Comparison</button>
         <button class="tab-btn" id="tab-rrfs" role="tab" aria-selected="false" aria-controls="rrfsTabPanel" onclick="switchTab('rrfs')">15-Minute RRFS</button>
+        <button class="tab-btn" id="tab-other" role="tab" aria-selected="false" aria-controls="otherTabPanel" onclick="switchTab('other')">Other location</button>
     </div>
 
     <section id="hourlyTabPanel" class="tab-panel" role="tabpanel" aria-labelledby="tab-hourly">
@@ -291,6 +343,21 @@
         </div>
         <p class="forecast-note">RRFS only · 15-minute intervals · 18-hour forecast · once loaded, refreshed hourly while this page is open. Wind speed is solid; gusts are dashed.</p>
         <div id="rrfsDashboard"></div>
+    </section>
+
+    <section id="otherTabPanel" class="tab-panel" role="tabpanel" aria-labelledby="tab-other" hidden>
+        <div class="controls">
+            <div class="location-search">
+                <input id="locationSearch" type="search" role="combobox" autocomplete="off" placeholder="Search for a city or place"
+                    aria-label="Search for a forecast location" aria-autocomplete="list" aria-controls="locationSuggestions"
+                    aria-expanded="false" oninput="searchOtherLocations()" onkeydown="handleLocationSearchKeydown(event)">
+                <div id="locationSuggestions" class="location-suggestions" role="listbox" hidden></div>
+            </div>
+            <p class="location-search-note">Location search powered by <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">Open-Meteo</a>.</p>
+            <p id="locationSearchStatus" class="location-search-status" aria-live="polite"></p>
+            <button id="otherLoadBtn" class="main-btn" onclick="loadOtherLocationData()" disabled>Load Forecasts</button>
+        </div>
+        <div id="otherLocationDashboard"></div>
     </section>
 
     <script>
@@ -339,8 +406,8 @@
             return `${Math.round(deg)}° ${arrow}`;
         }
 
-        function getOMValues(omHourly, speedKey, gustKey) {
-            if (currentMetric === 'gust' && omHourly[gustKey]) {
+        function getOMValues(omHourly, speedKey, gustKey, metric = currentMetric) {
+            if (metric === 'gust' && omHourly[gustKey]) {
                 return omHourly[gustKey].map((g, i) => (g !== null && g !== undefined) ? g : (omHourly[speedKey] ? omHourly[speedKey][i] : null));
             }
             return omHourly[speedKey] || [];
@@ -350,20 +417,36 @@
         let cachedForecastData = null;
         let rrfsRefreshTimer = null;
         let rrfsLoadInProgress = false;
+        let selectedOtherLocation = null;
+        let geocodeDebounceTimer = null;
+        let geocodingAbortController = null;
+        let geocodingRequestId = 0;
 
         function switchTab(tabName) {
-            const isRRFS = tabName === 'rrfs';
-            document.getElementById('tab-hourly').classList.toggle('active', !isRRFS);
-            document.getElementById('tab-hourly').setAttribute('aria-selected', String(!isRRFS));
-            document.getElementById('tab-rrfs').classList.toggle('active', isRRFS);
-            document.getElementById('tab-rrfs').setAttribute('aria-selected', String(isRRFS));
-            document.getElementById('hourlyTabPanel').hidden = isRRFS;
-            document.getElementById('rrfsTabPanel').hidden = !isRRFS;
-            document.getElementById('headerSubtitle').innerText = isRRFS
+            ['hourly', 'rrfs', 'other'].forEach(tab => {
+                const isActive = tab === tabName;
+                document.getElementById(`tab-${tab}`).classList.toggle('active', isActive);
+                document.getElementById(`tab-${tab}`).setAttribute('aria-selected', String(isActive));
+                document.getElementById(`${tab}TabPanel`).hidden = !isActive;
+            });
+            updateHeaderSubtitle(tabName);
+        }
+
+        function updateHeaderSubtitle(activeTab = null) {
+            if (!activeTab) {
+                activeTab = ['hourly', 'rrfs', 'other'].find(tab =>
+                    !document.getElementById(`${tab}TabPanel`).hidden
+                ) || 'hourly';
+            }
+            document.getElementById('headerSubtitle').innerText = activeTab === 'rrfs'
                 ? '15-minute RRFS wind forecasts for each location, through the next 18 hours'
-                : currentMetric === 'gust'
-                    ? 'Comparing 72-hour forecast wind gusts across multiple models (RRFS, NBM, ECMWF, ICON, GEM)'
-                    : 'Comparing 72-hour forecast wind speeds across multiple models (RRFS, NBM, ECMWF, ICON, GEM)';
+                : activeTab === 'other'
+                    ? selectedOtherLocation
+                        ? `Wind forecasts for ${selectedOtherLocation.name}`
+                        : 'Search for a location to compare its wind forecasts'
+                    : currentMetric === 'gust'
+                        ? 'Comparing 72-hour forecast wind gusts across multiple models (RRFS, NBM, ECMWF, ICON, GEM)'
+                        : 'Comparing 72-hour forecast wind speeds across multiple models (RRFS, NBM, ECMWF, ICON, GEM)';
         }
 
         function switchMetric(metric) {
@@ -375,16 +458,9 @@
             btnSpeed.classList.toggle('active', metric === 'speed');
             btnGust.classList.toggle('active', metric === 'gust');
 
-            const subtitle = document.getElementById('headerSubtitle');
-            if (!document.getElementById('rrfsTabPanel').hidden) {
-                subtitle.innerText = '15-minute RRFS wind forecasts for each location, through the next 18 hours';
-            } else {
-                subtitle.innerText = metric === 'gust'
-                    ? 'Comparing 72-hour forecast wind gusts across multiple models (RRFS, NBM, ECMWF, ICON, GEM)'
-                    : 'Comparing 72-hour forecast wind speeds across multiple models (RRFS, NBM, ECMWF, ICON, GEM)';
-            }
+            updateHeaderSubtitle();
 
-            if (cachedForecastData && cachedForecastData.length > 0) {
+            if (cachedForecastData && cachedForecastData.length > 0 && !document.getElementById('hourlyTabPanel').hidden) {
                 cachedForecastData.forEach((res, i) => {
                     createPlot(`plot-${i}`, res);
                 });
@@ -504,13 +580,20 @@
             }
         }
 
+        function showError(container, message) {
+            const error = document.createElement('div');
+            error.className = 'error';
+            error.textContent = message;
+            container.replaceChildren(error);
+        }
+
         function createRRFSPlot(containerId, result) {
             const container = document.getElementById(containerId);
             const { loc, data, error } = result;
             const forecast = data && data.minutely_15;
             if (!forecast || !forecast.time || forecast.time.length === 0) {
                 const reason = error ? error.message : 'No 15-minute forecast data was returned.';
-                container.innerHTML = `<div class="error">Failed to load RRFS data for ${loc.name}: ${reason}</div>`;
+                showError(container, `Failed to load RRFS data for ${loc.name}: ${reason}`);
                 return;
             }
 
@@ -573,12 +656,12 @@
             Plotly.react(containerId, traces, layout, { responsive: true });
         }
 
-        function createPlot(containerId, dataObj) {
+        function createPlot(containerId, dataObj, metric = currentMetric, fixedRange = null) {
             const container = document.getElementById(containerId);
             const { loc, omData, nwsData } = dataObj;
             
             if (!omData || !omData.hourly) {
-                container.innerHTML = `<div class="error">Failed to load data for ${loc.name}</div>`;
+                showError(container, `Failed to load data for ${loc.name}`);
                 return;
             }
 
@@ -597,7 +680,7 @@
 
             // RRFS (NOAA Rapid Refresh Forecast System)
             if (omData.hourly.wind_speed_10m_ncep_rrfs_conus) {
-                const yVals = getOMValues(omData.hourly, 'wind_speed_10m_ncep_rrfs_conus', 'wind_gusts_10m_ncep_rrfs_conus');
+                const yVals = getOMValues(omData.hourly, 'wind_speed_10m_ncep_rrfs_conus', 'wind_gusts_10m_ncep_rrfs_conus', metric);
                 const custom = (omData.hourly.wind_direction_10m_ncep_rrfs_conus || []).map(d => formatWindDir(d));
                 traces.push({
                     x: times,
@@ -614,7 +697,7 @@
             if (nwsData && nwsData.windSpeed) {
                 const nbmVals = times.map(d => {
                     let val = null;
-                    if (currentMetric === 'gust') {
+                    if (metric === 'gust') {
                         val = getNWSValueForTime(nwsData.windGust, d.getTime());
                         if (val === null) {
                             val = getNWSValueForTime(nwsData.windSpeed, d.getTime());
@@ -641,7 +724,7 @@
 
             // ECMWF IFS 9km
             if (omData.hourly.wind_speed_10m_ecmwf_ifs025) {
-                const yVals = getOMValues(omData.hourly, 'wind_speed_10m_ecmwf_ifs025', 'wind_gusts_10m_ecmwf_ifs025');
+                const yVals = getOMValues(omData.hourly, 'wind_speed_10m_ecmwf_ifs025', 'wind_gusts_10m_ecmwf_ifs025', metric);
                 const custom = (omData.hourly.wind_direction_10m_ecmwf_ifs025 || []).map(d => formatWindDir(d));
                 traces.push({
                     x: times,
@@ -656,7 +739,7 @@
 
             // ICON13
             if (omData.hourly.wind_speed_10m_icon_global) {
-                const yVals = getOMValues(omData.hourly, 'wind_speed_10m_icon_global', 'wind_gusts_10m_icon_global');
+                const yVals = getOMValues(omData.hourly, 'wind_speed_10m_icon_global', 'wind_gusts_10m_icon_global', metric);
                 const custom = (omData.hourly.wind_direction_10m_icon_global || []).map(d => formatWindDir(d));
                 traces.push({
                     x: times,
@@ -671,7 +754,7 @@
 
             // GEM Regional
             if (omData.hourly.wind_speed_10m_gem_regional) {
-                const yVals = getOMValues(omData.hourly, 'wind_speed_10m_gem_regional', 'wind_gusts_10m_gem_regional');
+                const yVals = getOMValues(omData.hourly, 'wind_speed_10m_gem_regional', 'wind_gusts_10m_gem_regional', metric);
                 const custom = (omData.hourly.wind_direction_10m_gem_regional || []).map(d => formatWindDir(d));
                 traces.push({
                     x: times,
@@ -685,8 +768,8 @@
             }
 
             // Calculate active range if user has already picked a day
-            let initialRange = [times[0], times[times.length - 1]];
-            if (activeDayChoice !== 'all' && forecastStartDate) {
+            let initialRange = fixedRange || [times[0], times[times.length - 1]];
+            if (!fixedRange && activeDayChoice !== 'all' && forecastStartDate) {
                 const targetDate = new Date(forecastStartDate.getFullYear(), forecastStartDate.getMonth(), forecastStartDate.getDate() + activeDayChoice);
                 const startOfDay = activeDayChoice === 0
                     ? forecastStartDate
@@ -705,7 +788,7 @@
                     }
                 }
             });
-            const defaultMax = currentMetric === 'gust' ? 40 : 30;
+            const defaultMax = metric === 'gust' ? 40 : 30;
             const yTop = Math.max(defaultMax, Math.ceil(maxY / 5) * 5 + 5);
 
             const layout = {
@@ -719,7 +802,7 @@
                     hoverformat: '%a %b %e, %I:%M %p'
                 },
                 yaxis: { 
-                    title: currentMetric === 'gust' ? 'Wind Gust (mph)' : 'Wind Speed (mph)',
+                    title: metric === 'gust' ? 'Wind Gust (mph)' : 'Wind Speed (mph)',
                     range: [0, yTop]
                 },
                 shapes: [
@@ -749,7 +832,7 @@
             };
 
             clearLoadingPlaceholder(container);
-            Plotly.react(containerId, traces, layout, {responsive: true});
+            return Plotly.react(containerId, traces, layout, {responsive: true});
         }
 
         let fullTimesRange = null;
@@ -1005,6 +1088,48 @@
             btn.disabled = false;
         }
 
+        async function loadOtherLocationData() {
+            if (!selectedOtherLocation) return;
+            const btn = document.getElementById('otherLoadBtn');
+            const dashboard = document.getElementById('otherLocationDashboard');
+            const location = { ...selectedOtherLocation };
+            const requestId = geocodingRequestId;
+
+            btn.disabled = true;
+            btn.textContent = 'Loading Forecasts...';
+            dashboard.replaceChildren();
+            addOtherLocationPlot(dashboard, 'other-speed-plot', `${location.name} — Model Comparison`);
+            addOtherLocationPlot(dashboard, 'other-gust-plot', `${location.name} — Model Comparison (Gusts)`);
+            addOtherLocationPlot(dashboard, 'other-rrfs-plot', `${location.name} — RRFS 15-Minute Wind and Gusts`);
+
+            try {
+                const [hourlyResult, rrfsResult] = await Promise.all([
+                    fetchLocationData(location),
+                    fetchRRFSLocationData(location)
+                ]);
+                if (requestId !== geocodingRequestId) return;
+                const hourlyTimes = hourlyResult.omData?.hourly?.time;
+                const range = hourlyTimes && hourlyTimes.length
+                    ? [new Date(`${hourlyTimes[0]}Z`), new Date(`${hourlyTimes[hourlyTimes.length - 1]}Z`)]
+                    : null;
+
+                await Promise.all([
+                    createPlot('other-speed-plot', hourlyResult, 'speed', range),
+                    createPlot('other-gust-plot', hourlyResult, 'gust', range)
+                ]);
+                createRRFSPlot('other-rrfs-plot', rrfsResult);
+                linkPlotTimeRanges('other-speed-plot', 'other-gust-plot');
+                btn.textContent = 'Refresh Forecasts';
+            } catch (error) {
+                if (requestId !== geocodingRequestId) return;
+                console.error('Failed to load forecasts for the selected location:', error);
+                showError(dashboard, `Failed to load forecasts: ${error.message}`);
+                btn.textContent = 'Retry Forecasts';
+            } finally {
+                if (requestId === geocodingRequestId) btn.disabled = !selectedOtherLocation;
+            }
+        }
+
         async function loadRRFSData() {
             if (rrfsLoadInProgress) return;
             rrfsLoadInProgress = true;
@@ -1036,6 +1161,179 @@
                 btn.disabled = false;
                 rrfsLoadInProgress = false;
             }
+        }
+
+        function setLocationSuggestionsOpen(isOpen) {
+            const input = document.getElementById('locationSearch');
+            document.getElementById('locationSuggestions').hidden = !isOpen;
+            input.setAttribute('aria-expanded', String(isOpen));
+            if (!isOpen) input.removeAttribute('aria-activedescendant');
+        }
+
+        function clearLocationSuggestions() {
+            const suggestions = document.getElementById('locationSuggestions');
+            suggestions.replaceChildren();
+            setLocationSuggestionsOpen(false);
+            activeLocationSuggestionIndex = -1;
+        }
+
+        let activeLocationSuggestionIndex = -1;
+
+        function describeGeocodedLocation(location) {
+            return [location.name, location.admin1, location.country]
+                .filter((part, index, parts) => part && parts.indexOf(part) === index)
+                .join(', ');
+        }
+
+        function selectOtherLocation(location) {
+            if (!Number.isFinite(location.latitude) || !Number.isFinite(location.longitude) ||
+                location.latitude < -90 || location.latitude > 90 ||
+                location.longitude < -180 || location.longitude > 180) {
+                document.getElementById('locationSearchStatus').textContent = 'This location did not include valid coordinates.';
+                return;
+            }
+            selectedOtherLocation = {
+                name: describeGeocodedLocation(location),
+                lat: location.latitude,
+                lon: location.longitude
+            };
+            document.getElementById('locationSearch').value = selectedOtherLocation.name;
+            const loadButton = document.getElementById('otherLoadBtn');
+            loadButton.disabled = false;
+            loadButton.textContent = 'Load Forecasts';
+            document.getElementById('locationSearchStatus').textContent = `Selected ${selectedOtherLocation.name}.`;
+            clearLocationSuggestions();
+            document.getElementById('otherLocationDashboard').replaceChildren();
+            updateHeaderSubtitle('other');
+        }
+
+        function showLocationSuggestions(results) {
+            const suggestions = document.getElementById('locationSuggestions');
+            suggestions.replaceChildren();
+            activeLocationSuggestionIndex = -1;
+
+            results.forEach((location, index) => {
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.className = 'location-suggestion';
+                button.id = `location-option-${index}`;
+                button.setAttribute('role', 'option');
+                button.setAttribute('aria-selected', 'false');
+                button.textContent = describeGeocodedLocation(location);
+                button.addEventListener('click', () => selectOtherLocation(location));
+                suggestions.appendChild(button);
+            });
+            setLocationSuggestionsOpen(results.length > 0);
+        }
+
+        function searchOtherLocations() {
+            const query = document.getElementById('locationSearch').value.trim();
+            const status = document.getElementById('locationSearchStatus');
+            selectedOtherLocation = null;
+            const loadButton = document.getElementById('otherLoadBtn');
+            loadButton.disabled = true;
+            loadButton.textContent = 'Load Forecasts';
+            document.getElementById('otherLocationDashboard').replaceChildren();
+            updateHeaderSubtitle('other');
+            clearTimeout(geocodeDebounceTimer);
+            if (geocodingAbortController) geocodingAbortController.abort();
+            const requestId = ++geocodingRequestId;
+
+            if (query.length < 2) {
+                status.textContent = '';
+                clearLocationSuggestions();
+                return;
+            }
+
+            status.textContent = 'Searching locations...';
+            geocodeDebounceTimer = setTimeout(async () => {
+                geocodingAbortController = new AbortController();
+                const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(query)}&count=7&language=en&format=json`;
+                try {
+                    const response = await fetch(url, { signal: geocodingAbortController.signal });
+                    if (!response.ok) throw new Error(`Location search failed (HTTP ${response.status}).`);
+                    const data = await response.json();
+                    if (requestId !== geocodingRequestId) return;
+
+                    const results = Array.isArray(data.results) ? data.results : [];
+                    showLocationSuggestions(results);
+                    status.textContent = results.length ? 'Choose a location from the suggestions.' : 'No matching locations found.';
+                } catch (error) {
+                    if (error.name === 'AbortError' || requestId !== geocodingRequestId) return;
+                    clearLocationSuggestions();
+                    status.textContent = error.message || 'Location search failed.';
+                }
+            }, 300);
+        }
+
+        function handleLocationSearchKeydown(event) {
+            const suggestions = document.getElementById('locationSuggestions');
+            const options = [...suggestions.querySelectorAll('[role="option"]')];
+            if (event.key === 'Escape') {
+                clearLocationSuggestions();
+                return;
+            }
+            if (!options.length || (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Enter')) return;
+
+            if (event.key === 'Enter') {
+                if (activeLocationSuggestionIndex >= 0) {
+                    event.preventDefault();
+                    options[activeLocationSuggestionIndex].click();
+                }
+                return;
+            }
+
+            event.preventDefault();
+            const direction = event.key === 'ArrowDown' ? 1 : -1;
+            activeLocationSuggestionIndex = activeLocationSuggestionIndex < 0
+                ? (direction > 0 ? 0 : options.length - 1)
+                : (activeLocationSuggestionIndex + direction + options.length) % options.length;
+            document.getElementById('locationSearch').setAttribute(
+                'aria-activedescendant',
+                options[activeLocationSuggestionIndex].id
+            );
+            options.forEach((option, index) => {
+                const isActive = index === activeLocationSuggestionIndex;
+                option.setAttribute('aria-selected', String(isActive));
+                option.classList.toggle('active', isActive);
+            });
+        }
+
+        function addOtherLocationPlot(dashboard, plotId, title) {
+            const wrapper = document.createElement('div');
+            wrapper.className = 'plot-container';
+            const heading = document.createElement('div');
+            heading.className = 'plot-title';
+            heading.textContent = title;
+            const plot = document.createElement('div');
+            plot.id = plotId;
+            plot.textContent = 'Loading...';
+            wrapper.append(heading, plot);
+            dashboard.appendChild(wrapper);
+        }
+
+        function linkPlotTimeRanges(firstPlotId, secondPlotId) {
+            const first = document.getElementById(firstPlotId);
+            const second = document.getElementById(secondPlotId);
+            if (!first || !second || !first.data || !second.data) return;
+
+            const syncRange = (source, target) => source.on('plotly_relayout', event => {
+                if (event['xaxis.autorange']) {
+                    if (!(target.layout && target.layout.xaxis && target.layout.xaxis.autorange)) {
+                        Plotly.relayout(target, { 'xaxis.autorange': true });
+                    }
+                    return;
+                }
+                const range = source.layout && source.layout.xaxis && source.layout.xaxis.range;
+                const targetRange = target.layout && target.layout.xaxis && target.layout.xaxis.range;
+                if (!range || range.length !== 2 ||
+                    (targetRange && String(range[0]) === String(targetRange[0]) && String(range[1]) === String(targetRange[1]))) {
+                    return;
+                }
+                Plotly.relayout(target, { 'xaxis.range': range });
+            });
+            syncRange(first, second);
+            syncRange(second, first);
         }
 
         // Preload model metadata on page load so update times are visible right away
