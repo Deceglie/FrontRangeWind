@@ -402,12 +402,12 @@
     <section id="otherTabPanel" class="tab-panel" role="tabpanel" aria-labelledby="tab-other" hidden>
         <div class="controls">
             <div class="location-search">
-                <input id="locationSearch" type="search" role="combobox" autocomplete="off" placeholder="Search for a city or place"
+                <input id="locationSearch" type="search" role="combobox" autocomplete="off" placeholder="Search for a place or enter latitude, longitude"
                     aria-label="Search for a forecast location" aria-autocomplete="list" aria-controls="locationSuggestions"
                     aria-expanded="false" oninput="searchOtherLocations()" onkeydown="handleLocationSearchKeydown(event)">
                 <div id="locationSuggestions" class="location-suggestions" role="listbox" hidden></div>
             </div>
-            <p class="location-search-note">Location search powered by <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">Open-Meteo</a>.</p>
+            <p class="location-search-note">Enter coordinates as latitude, longitude (for example, 44.8069, -85.3687). Place search powered by <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">Open-Meteo</a>.</p>
             <p id="locationSearchStatus" class="location-search-status" aria-live="polite"></p>
             <button id="otherLoadBtn" class="main-btn" onclick="loadOtherLocationData()" disabled>Load Forecasts</button>
             <div class="control-group">
@@ -493,6 +493,9 @@
                 document.getElementById(`tab-${tab}`).setAttribute('aria-selected', String(isActive));
                 document.getElementById(`${tab}TabPanel`).hidden = !isActive;
             });
+            document.querySelector('.header h1').textContent = tabName === 'other'
+                ? 'Check Forecast For Any Location'
+                : 'Denver Area Wind Forecast';
             updateHeaderSubtitle(tabName);
         }
 
@@ -1383,16 +1386,17 @@
             const btn = document.getElementById('otherLoadBtn');
             const dashboard = document.getElementById('otherLocationDashboard');
             const location = { ...selectedOtherLocation };
+            const plotLocationName = getOtherLocationPlotName(location);
             const requestId = geocodingRequestId;
 
             btn.disabled = true;
             btn.textContent = 'Loading Forecasts...';
             destroyOtherRRFSMap();
             dashboard.replaceChildren();
-            addOtherLocationPlot(dashboard, 'other-speed-plot', `${location.name} — Model Comparison`);
-            addOtherLocationPlot(dashboard, 'other-gust-plot', `${location.name} — Model Comparison (Gusts)`);
-            addOtherLocationPlot(dashboard, 'other-rrfs-plot', `${location.name} — RRFS 15-Minute Wind and Gusts`);
-            addOtherLocationMap(dashboard, `${location.name} — RRFS 15-Minute Wind Map`);
+            addOtherLocationPlot(dashboard, 'other-speed-plot', `${plotLocationName} — Model Comparison`);
+            addOtherLocationPlot(dashboard, 'other-gust-plot', `${plotLocationName} — Model Comparison (Gusts)`);
+            addOtherLocationPlot(dashboard, 'other-rrfs-plot', `${plotLocationName} — RRFS 15-Minute Wind and Gusts`);
+            addOtherLocationMap(dashboard, `${plotLocationName} — RRFS 15-Minute Wind Map`);
 
             try {
                 const [hourlyResult, rrfsResult] = await Promise.all([
@@ -1494,7 +1498,8 @@
             selectedOtherLocation = {
                 name: describeGeocodedLocation(location),
                 lat: location.latitude,
-                lon: location.longitude
+                lon: location.longitude,
+                coordinateInput: location.coordinateInput === true
             };
             document.getElementById('locationSearch').value = selectedOtherLocation.name;
             otherFullTimesRange = null;
@@ -1509,6 +1514,21 @@
             destroyOtherRRFSMap();
             document.getElementById('otherLocationDashboard').replaceChildren();
             updateHeaderSubtitle('other');
+        }
+
+        function parseCoordinateQuery(query) {
+            const match = query.match(/^([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*,\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))$/);
+            if (!match) return null;
+            return {
+                latitude: Number(match[1]),
+                longitude: Number(match[2])
+            };
+        }
+
+        function getOtherLocationPlotName(location) {
+            return location.coordinateInput
+                ? `${location.lat.toFixed(2)}, ${location.lon.toFixed(2)}`
+                : location.name;
         }
 
         function showLocationSuggestions(results) {
@@ -1547,6 +1567,18 @@
             if (query.length < 2) {
                 status.textContent = '';
                 clearLocationSuggestions();
+                return;
+            }
+
+            const coordinates = parseCoordinateQuery(query);
+            if (coordinates) {
+                clearLocationSuggestions();
+                selectOtherLocation({
+                    name: query,
+                    latitude: coordinates.latitude,
+                    longitude: coordinates.longitude,
+                    coordinateInput: true
+                });
                 return;
             }
 
