@@ -240,6 +240,12 @@
         .tab-panel[hidden] {
             display: none;
         }
+        .subtab-nav {
+            display: flex;
+            justify-content: center;
+            gap: 0.5rem;
+            margin: 0 0 1.5rem;
+        }
         .forecast-note {
             color: #64748b;
             text-align: center;
@@ -396,7 +402,28 @@
             <button id="rrfsLoadBtn" class="main-btn" onclick="loadRRFSData()">Load 15-Minute RRFS Data</button>
         </div>
         <p class="forecast-note">RRFS only · 15-minute intervals · 18-hour forecast · once loaded, refreshed hourly while this page is open. Wind speed is solid; gusts are dashed.</p>
-        <div id="rrfsDashboard"></div>
+        <div class="subtab-nav" role="tablist" aria-label="15-minute RRFS view">
+            <button class="tab-btn active" id="rrfs-view-plot-tab" role="tab" aria-selected="true" aria-controls="rrfsPlotPanel" onclick="switchRRFSView('plot')">Plot view</button>
+            <button class="tab-btn" id="rrfs-view-map-tab" role="tab" aria-selected="false" aria-controls="rrfsMapPanel" onclick="switchRRFSView('map')">Map view</button>
+        </div>
+        <section id="rrfsPlotPanel" class="tab-panel" role="tabpanel" aria-labelledby="rrfs-view-plot-tab">
+            <div id="rrfsDashboard"></div>
+        </section>
+        <section id="rrfsMapPanel" class="tab-panel" role="tabpanel" aria-labelledby="rrfs-view-map-tab" hidden>
+            <div class="plot-container">
+                <div class="plot-title">RRFS 15-Minute Wind Map</div>
+                <p class="wind-map-caption">Arrow length scales with speed. Arrows show wind flow (toward); direction values are meteorological (from). Map and tiles © OpenStreetMap contributors.</p>
+                <div id="rrfsWindMap"></div>
+                <div class="wind-map-controls">
+                    <div class="wind-map-time">
+                        <span>Forecast time</span>
+                        <output id="rrfs-map-time">Waiting for forecast data</output>
+                    </div>
+                    <input id="rrfs-map-slider" class="wind-map-slider" type="range" min="0" max="0" value="0" step="1" disabled aria-label="RRFS forecast time in 15-minute intervals">
+                    <div id="rrfs-map-values" class="wind-map-values"></div>
+                </div>
+            </div>
+        </section>
     </section>
 
     <section id="otherTabPanel" class="tab-panel" role="tabpanel" aria-labelledby="tab-other" hidden>
@@ -486,6 +513,9 @@
         let geocodingAbortController = null;
         let geocodingRequestId = 0;
         let otherRRFSMap = null;
+        let rrfsMap = null;
+        let rrfsForecastResults = null;
+        let activeRRFSView = 'plot';
 
         function switchTab(tabName) {
             ['hourly', 'rrfs', 'other'].forEach(tab => {
@@ -498,6 +528,26 @@
                 ? 'Check Forecast For Any Location'
                 : 'Denver Area Wind Forecast';
             updateHeaderSubtitle(tabName);
+            if (tabName === 'rrfs' && activeRRFSView === 'map' && rrfsMap) {
+                rrfsMap.map.invalidateSize();
+            }
+        }
+
+        function switchRRFSView(viewName) {
+            activeRRFSView = viewName;
+            ['plot', 'map'].forEach(view => {
+                const isActive = view === viewName;
+                document.getElementById(`rrfs-view-${view}-tab`).classList.toggle('active', isActive);
+                document.getElementById(`rrfs-view-${view}-tab`).setAttribute('aria-selected', String(isActive));
+                document.getElementById(`rrfs${view === 'plot' ? 'Plot' : 'Map'}Panel`).hidden = !isActive;
+            });
+            if (viewName === 'map' && rrfsForecastResults && !rrfsMap) {
+                createRRFSMap(rrfsForecastResults);
+            } else if (viewName === 'map' && rrfsMap) {
+                rrfsMap.map.invalidateSize();
+            } else if (viewName === 'plot') {
+                document.querySelectorAll('#rrfsDashboard .js-plotly-plot').forEach(plot => Plotly.Plots.resize(plot));
+            }
         }
 
         function updateHeaderSubtitle(activeTab = null) {
@@ -655,7 +705,7 @@
             container.replaceChildren(error);
         }
 
-        function createRRFSPlot(containerId, result) {
+        function createRRFSPlot(containerId, result, timeZoneOverride = null) {
             const container = document.getElementById(containerId);
             const { loc, data, error } = result;
             const forecast = data && data.minutely_15;
@@ -665,7 +715,7 @@
                 return;
             }
 
-            const timeZone = result.timeZone || data.timezone || loc.timeZone || DENVER_TIME_ZONE;
+            const timeZone = timeZoneOverride || result.timeZone || data.timezone || loc.timeZone || DENVER_TIME_ZONE;
             const times = forecast.time.map(parseForecastInstant);
             const speedValues = forecast.wind_speed_10m || times.map(() => null);
             const gustValues = forecast.wind_gusts_10m || times.map(() => null);
@@ -739,6 +789,123 @@
             }
         }
 
+        function destroyRRFSMap() {
+            if (rrfsMap) {
+                rrfsMap.map.remove();
+                rrfsMap = null;
+            }
+        }
+
+        function renderRRFSMapTime(index) {
+            const state = rrfsMap;
+            if (!state) return;
+
+            const safeIndex = Math.max(0, Math.min(index, state.times.length - 1));
+            document.getElementById('rrfs-map-time').textContent =
+                formatWindMapTime(state.times[safeIndex], DENVER_TIME_ZONE);
+            const values = document.getElementById('rrfs-map-values');
+            values.replaceChildren();
+
+            state.locations.forEach(({ loc, forecast, speedArrow, gustArrow }) => {
+                const direction = getForecastNumber(forecast.wind_direction_10m, safeIndex);
+                const speed = getForecastNumber(forecast.wind_speed_10m, safeIndex);
+                const gust = getForecastNumber(forecast.wind_gusts_10m, safeIndex);
+                const value = document.createElement('span');
+                const speedValue = document.createElement('span');
+                speedValue.className = 'wind-map-value speed';
+                speedValue.textContent = `${speed === null ? '—' : `${speed.toFixed(1)} mph`} speed`;
+                const gustValue = document.createElement('span');
+                gustValue.className = 'wind-map-value gust';
+                gustValue.textContent = `${gust === null ? '—' : `${gust.toFixed(1)} mph`} gust`;
+                value.append(`${loc.name}: `, speedValue, ' · ', gustValue);
+                values.appendChild(value);
+
+                if (direction === null) {
+                    speedArrow.setOpacity(0);
+                    gustArrow.setOpacity(0);
+                    return;
+                }
+
+                const speedIcon = createWindArrowIcon('#0369a1', direction, speed);
+                const gustIcon = createWindArrowIcon('#c2410c', direction, gust);
+                speedArrow.setIcon(speedIcon.icon).setOpacity(1).unbindTooltip().bindTooltip(
+                    `${loc.name} · wind speed ${speed === null ? 'unavailable' : `${speed.toFixed(1)} mph`} · from ${formatWindMapDirection(direction)} · arrow toward ${formatWindMapDirection(speedIcon.flowBearing)}`
+                );
+                gustArrow.setIcon(gustIcon.icon).setOpacity(1).unbindTooltip().bindTooltip(
+                    `${loc.name} · wind gust ${gust === null ? 'unavailable' : `${gust.toFixed(1)} mph`} · from ${formatWindMapDirection(direction)} · arrow toward ${formatWindMapDirection(gustIcon.flowBearing)}`
+                );
+            });
+            document.getElementById('rrfs-map-slider').value = String(safeIndex);
+        }
+
+        function createRRFSMap(results) {
+            const container = document.getElementById('rrfsWindMap');
+            destroyRRFSMap();
+            container.replaceChildren();
+            const validResults = results.filter(result =>
+                result.data?.minutely_15?.time?.length
+            );
+            if (validResults.length === 0) {
+                showError(container, 'No 15-minute forecast data was returned for the map.');
+                return;
+            }
+            if (typeof L === 'undefined') {
+                showError(container, 'The map library did not load. Check your connection and refresh the forecast.');
+                return;
+            }
+
+            const firstForecast = validResults[0].data.minutely_15;
+            const times = firstForecast.time.map(parseForecastInstant);
+            if (times.some(time => !Number.isFinite(time.getTime()))) {
+                showError(container, 'The RRFS forecast did not contain valid times for the map.');
+                return;
+            }
+
+            const mapElement = document.createElement('div');
+            mapElement.id = 'rrfs-wind-map';
+            mapElement.className = 'wind-map';
+            mapElement.setAttribute('role', 'region');
+            mapElement.setAttribute('aria-label', '15-minute RRFS wind forecast map');
+            container.appendChild(mapElement);
+            const map = L.map(mapElement).setView([39.75, -105.1], 8);
+            L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                maxZoom: 19,
+                attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+            }).addTo(map);
+            const bounds = [];
+            const mapLocations = validResults.map(({ loc, data }) => {
+                bounds.push([loc.lat, loc.lon]);
+                L.circleMarker([loc.lat, loc.lon], {
+                    radius: 5,
+                    color: '#0f172a',
+                    weight: 2,
+                    fillColor: '#ffffff',
+                    fillOpacity: 1
+                }).addTo(map);
+                const gustArrow = L.marker([loc.lat, loc.lon], {
+                    icon: createWindArrowIcon('#c2410c', 0).icon,
+                    interactive: true,
+                    keyboard: true
+                }).addTo(map);
+                const speedArrow = L.marker([loc.lat, loc.lon], {
+                    icon: createWindArrowIcon('#0369a1', 0).icon,
+                    interactive: true,
+                    keyboard: true,
+                    zIndexOffset: 100
+                }).addTo(map);
+                return { loc, forecast: data.minutely_15, speedArrow, gustArrow };
+            });
+            if (bounds.length > 1) map.fitBounds(bounds, { padding: [30, 30] });
+
+            rrfsMap = { map, times, locations: mapLocations };
+            const slider = document.getElementById('rrfs-map-slider');
+            slider.max = String(times.length - 1);
+            slider.disabled = times.length < 2;
+            slider.oninput = () => renderRRFSMapTime(Number(slider.value));
+            renderRRFSMapTime(0);
+            map.whenReady(() => map.invalidateSize());
+        }
+
         function addOtherLocationMap(dashboard, title) {
             const wrapper = document.createElement('div');
             wrapper.className = 'plot-container';
@@ -804,7 +971,7 @@
             return `${Number.isInteger(normalized) ? normalized.toFixed(0) : normalized.toFixed(1)}°`;
         }
 
-        function createWindArrowIcon(color, direction, speed = null) {
+        function createWindArrowIcon(color, direction, speed = null, iconAnchor = [40, 40]) {
             const flowBearing = (normalizeWindDirection(direction) + 180) % 360;
             const arrowLength = speed === null ? 30 : Math.max(14, Math.min(42, 14 + speed * 0.7));
             const arrowTip = 40 - arrowLength;
@@ -818,7 +985,7 @@
                     <circle cx="40" cy="40" r="3" fill="${color}" stroke="white" stroke-width="1.5"></circle>
                 </svg>`,
                 iconSize: [80, 80],
-                iconAnchor: [40, 40]
+                iconAnchor
             });
             return { icon, flowBearing };
         }
@@ -1583,6 +1750,8 @@
 
             btn.disabled = true;
             btn.innerText = 'Loading RRFS...';
+            destroyRRFSMap();
+            rrfsForecastResults = null;
             dashboard.innerHTML = '';
             locations.forEach((loc, i) => {
                 const wrapper = document.createElement('div');
@@ -1592,8 +1761,12 @@
             });
 
             try {
-                const results = await Promise.all(locations.map(fetchRRFSLocationData));
-                results.forEach((result, i) => createRRFSPlot(`rrfs-plot-${i}`, result));
+                const results = await Promise.all(
+                    locations.map(loc => fetchRRFSLocationData(loc, DENVER_TIME_ZONE))
+                );
+                rrfsForecastResults = results;
+                results.forEach((result, i) => createRRFSPlot(`rrfs-plot-${i}`, result, DENVER_TIME_ZONE));
+                if (activeRRFSView === 'map') createRRFSMap(results);
                 btn.innerText = 'Refresh 15-Minute RRFS Data';
                 if (rrfsRefreshTimer === null) {
                     rrfsRefreshTimer = setInterval(loadRRFSData, 60 * 60 * 1000);
